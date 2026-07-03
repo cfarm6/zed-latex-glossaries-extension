@@ -1,11 +1,11 @@
-id = "glossary-snippet-lsp"
+id = "latex-glossary-lsp"
 name = "LaTeX Glossary Snippets"
 version = "0.1.0"
 schema_version = 1
 authors = ["Carson Farmer"]
 description = "Syncs LaTeX glossaries package entries for acronyms and symbols into Zed snippets"
-repository = "https://github.com/cfarm6/dissertation"
+repository = "https://github.com/cfarm6/zed-latex-glossaries-extension"
 
-[language_servers.glossary-snippet-lsp]
-name = "Glossary Snippet LSP"
+[language_servers.latex-glossary-lsp]
+name = "Latex Glossary LSP"
 language = "LaTeX"

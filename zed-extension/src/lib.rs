@@ -2,8 +2,8 @@ use zed_extension_api::{self as zed, settings::LspSettings};
 
 struct DissertationGlossarySnippetsExtension;
 
-const LANGUAGE_SERVER_ID: &str = "glossary-snippet-lsp";
-const LANGUAGE_SERVER_BINARY: &str = "glossary-snippet-lsp";
+const LANGUAGE_SERVER_ID: &str = "latex-glossary-lsp";
+const LANGUAGE_SERVER_BINARY: &str = "latex-glossary-lsp";
 
 impl zed::Extension for DissertationGlossarySnippetsExtension {
     fn new() -> Self {
@@ -21,7 +21,7 @@ impl zed::Extension for DissertationGlossarySnippetsExtension {
 
         let Some(command) = worktree.which(LANGUAGE_SERVER_BINARY) else {
             return Err(format!(
-                "{LANGUAGE_SERVER_BINARY} was not found on PATH. Install it with: uv tool install 'git+https://github.com/cfarm6/dissertation.git#subdirectory=tools/glossary-snippet-lsp'"
+                "{LANGUAGE_SERVER_BINARY} was not found on PATH. Install it with: uv tool install 'git+https://github.com/cfarm6/zed-latex-glossaries-extension.git#subdirectory=tools/latex-glossary-lsp'"
             ));
         };
 
@@ -41,7 +41,10 @@ impl zed::Extension for DissertationGlossarySnippetsExtension {
             return Err(format!("unknown language server: {language_server_id}"));
         }
 
-        Ok(LspSettings::for_worktree(language_server_id.as_ref(), worktree)?.initialization_options)
+        Ok(
+            LspSettings::for_worktree(language_server_id.as_ref(), worktree)?
+                .initialization_options,
+        )
     }
 
     fn language_server_workspace_configuration(
