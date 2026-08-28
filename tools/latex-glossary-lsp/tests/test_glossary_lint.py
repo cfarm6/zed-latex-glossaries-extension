@@ -117,6 +117,16 @@ class GlossaryLintTests(unittest.TestCase):
         self.assertEqual(violations[0].matched_text, "DFT")
 
 
+    def test_ignores_malformed_reference_while_typing(self) -> None:
+        self.assertEqual(
+            find_undefined_references(r"See \gls{unfinished", self.entries),
+            [],
+        )
+        self.assertEqual(
+            find_spelling_violations(r"See \gls{unfinished", self.entries),
+            [],
+        )
+
 class ReferenceFinderTests(unittest.TestCase):
     def test_finds_reference_at_cursor_on_key(self) -> None:
         ref = find_glossary_reference_at_position(

@@ -14,6 +14,8 @@ class GlossaryEntry:
     description: str
     entry_type: str  # "acronym" or "symbol"
     range: Range | None = None
+    plural: str = ""
+    longplural: str = ""
 
 
 def offset_to_position(source: str, offset: int) -> Position:
@@ -44,6 +46,34 @@ _UNWRAP_COMMANDS = (
     "vec",
     "tilde",
 )
+
+
+def _find_command_outside_comments(
+    content: str,
+    command: str,
+    search_from: int,
+) -> int:
+    index = search_from
+    while True:
+        index = content.find(command, index)
+        if index == -1:
+            return -1
+
+        line_start = content.rfind("\n", 0, index) + 1
+        cursor = line_start
+        while True:
+            percent = content.find("%", cursor, index)
+            if percent == -1:
+                return index
+            backslashes = 0
+            escaped_cursor = percent - 1
+            while escaped_cursor >= line_start and content[escaped_cursor] == "\\":
+                backslashes += 1
+                escaped_cursor -= 1
+            if backslashes % 2 == 0:
+                index += len(command)
+                break
+            cursor = percent + 1
 
 
 def _unwrap_latex_command(text: str, command: str) -> str:
@@ -139,11 +169,14 @@ def _extract_glossary_field(body: str, field: str) -> str | None:
     return value
 
 
-def _skip_optional_square_brackets(text: str, start: int) -> int:
+def _parse_optional_square_brackets(
+    text: str,
+    start: int,
+) -> tuple[str | None, int]:
     while start < len(text) and text[start].isspace():
         start += 1
     if start >= len(text) or text[start] != "[":
-        return start
+        return None, start
 
     depth = 0
     for index in range(start, len(text)):
@@ -153,8 +186,12 @@ def _skip_optional_square_brackets(text: str, start: int) -> int:
         elif char == "]":
             depth -= 1
             if depth == 0:
-                return index + 1
+                return text[start + 1 : index], index + 1
     raise ValueError("Unbalanced optional arguments in acronym definition")
+
+
+def _skip_optional_square_brackets(text: str, start: int) -> int:
+    return _parse_optional_square_brackets(text, start)[1]
 
 
 def parse_acronyms(content: str) -> list[GlossaryEntry]:
@@ -163,21 +200,29 @@ def parse_acronyms(content: str) -> list[GlossaryEntry]:
     search_from = 0
 
     while True:
-        start = content.find(command, search_from)
+        start = _find_command_outside_comments(content, command, search_from)
         if start == -1:
             break
 
-        cursor = start + len(command)
-        cursor = _skip_optional_square_brackets(content, cursor)
-        key, cursor = _parse_braced_argument(content, cursor)
-        short, cursor = _parse_braced_argument(content, cursor)
-        long_form, cursor = _parse_braced_argument(content, cursor)
+        try:
+            cursor = start + len(command)
+            optional, cursor = _parse_optional_square_brackets(content, cursor)
+            key, cursor = _parse_braced_argument(content, cursor)
+            short, cursor = _parse_braced_argument(content, cursor)
+            long_form, cursor = _parse_braced_argument(content, cursor)
+        except ValueError:
+            search_from = start + len(command)
+            continue
 
+        plural = _extract_glossary_field(optional or "", "plural") or ""
+        longplural = _extract_glossary_field(optional or "", "longplural") or ""
         entries.append(
             GlossaryEntry(
                 key=key.strip(),
                 short=strip_latex_markup(short),
                 description=strip_latex_markup(long_form),
+                plural=strip_latex_markup(plural),
+                longplural=strip_latex_markup(longplural),
                 entry_type="acronym",
                 range=Range(
                     start=offset_to_position(content, start),
@@ -196,12 +241,17 @@ def parse_symbols(content: str) -> list[GlossaryEntry]:
     search_from = 0
 
     while True:
-        start = content.find(command, search_from)
+        start = _find_command_outside_comments(content, command, search_from)
         if start == -1:
             break
-        cursor = start + len(command)
-        key, cursor = _parse_braced_argument(content, cursor)
-        body, cursor = _parse_braced_argument(content, cursor)
+
+        try:
+            cursor = start + len(command)
+            key, cursor = _parse_braced_argument(content, cursor)
+            body, cursor = _parse_braced_argument(content, cursor)
+        except ValueError:
+            search_from = start + len(command)
+            continue
 
         name = _extract_glossary_field(body, "name") or ""
         description = _extract_glossary_field(body, "description") or ""
@@ -221,6 +271,7 @@ def parse_symbols(content: str) -> list[GlossaryEntry]:
         search_from = cursor
 
     return entries
+
 
 
 def parse_acronyms_file(path: Path) -> list[GlossaryEntry]:

@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no fcntl
+    fcntl = None
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from latex_glossary_lsp.parser import GlossaryEntry, parse_acronyms_file, parse_symbols_file
 
@@ -42,8 +47,16 @@ def _expand_dash_variants(text: str) -> list[str]:
         return [value]
     return [value, spaced]
 
+def _acronym_prefix_candidates(
+    entry: GlossaryEntry,
+    plural: bool = False,
+) -> list[str]:
+    if plural:
+        candidates = [entry.key]
+        candidates.extend(_expand_dash_variants(entry.plural))
+        candidates.extend(_expand_dash_variants(entry.longplural))
+        return candidates
 
-def _acronym_prefix_candidates(entry: GlossaryEntry) -> list[str]:
     candidates = [entry.key, entry.short]
     candidates.extend(_expand_dash_variants(entry.description))
     return candidates
@@ -88,10 +101,9 @@ def entry_spelling_variants(entry: GlossaryEntry) -> list[tuple[str, bool]]:
     add(entry.key, False)
     return variants
 
-
-def _entry_prefix(entry: GlossaryEntry) -> str | list[str]:
+def _entry_prefix(entry: GlossaryEntry, plural: bool = False) -> str | list[str]:
     if entry.entry_type == "acronym":
-        prefixes = _unique_prefixes(*_acronym_prefix_candidates(entry))
+        prefixes = _unique_prefixes(*_acronym_prefix_candidates(entry, plural))
     elif entry.entry_type == "symbol":
         prefixes = _unique_prefixes(*_symbol_prefix_candidates(entry))
     else:
@@ -102,16 +114,40 @@ def _entry_prefix(entry: GlossaryEntry) -> str | list[str]:
     return prefixes
 
 
+def _snippet(
+    entry: GlossaryEntry,
+    command: str,
+    prefix: str | list[str],
+    short: str,
+    description: str,
+) -> dict[str, Any]:
+    return {
+        "prefix": prefix,
+        "body": [f"\\{command}{{{entry.key}}}$0"],
+        "description": f"{GLOSSARY_DESCRIPTION_PREFIX} {short} — {description}",
+    }
+
+
 def entry_to_snippets(entry: GlossaryEntry) -> dict[str, dict[str, Any]]:
     """Return one or more Zed snippet objects keyed by display name."""
-    snippet = {
-        "prefix": _entry_prefix(entry),
-        "body": [f"\\gls{{{entry.key}}}$0"],
-        "description": (
-            f"{GLOSSARY_DESCRIPTION_PREFIX} {entry.short} — {entry.description}"
-        ),
+    snippets = {
+        f"gls · {entry.key}": _snippet(
+            entry,
+            "gls",
+            _entry_prefix(entry),
+            entry.short,
+            entry.description,
+        )
     }
-    return {f"gls · {entry.key}": snippet}
+    if entry.entry_type == "acronym" and entry.plural and entry.longplural:
+        snippets[f"glspl · {entry.key}"] = _snippet(
+            entry,
+            "glspl",
+            _entry_prefix(entry, plural=True),
+            entry.plural,
+            entry.longplural,
+        )
+    return snippets
 
 
 def generate_snippets(entries: list[GlossaryEntry]) -> dict[str, dict[str, Any]]:
@@ -159,6 +195,65 @@ def _write_json_atomic(path: Path, data: dict[str, dict[str, Any]]) -> None:
         raise
 
 
+def _workspace_registry_path(snippets_path: Path) -> Path:
+    return snippets_path.with_name(
+        f".{snippets_path.name}.latex-glossary-workspaces.json"
+    )
+
+
+def _read_json_object(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    with path.open(encoding="utf-8") as handle:
+        loaded = json.load(handle)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"Expected JSON object in {path}")
+    return loaded
+
+
+@contextmanager
+def _snippet_file_lock(path: Path) -> Iterator[None]:
+    lock_path = path.with_name(f".{path.name}.lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a", encoding="utf-8") as lock:
+        if fcntl is not None:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _merge_workspace_snippets(
+    existing_path: Path,
+    registry: dict[str, dict[str, dict[str, Any]]],
+    stale_names: set[str],
+) -> dict[str, dict[str, Any]]:
+    existing = _read_json_object(existing_path)
+    managed_names = stale_names | {
+        name
+        for snippets in registry.values()
+        for name in snippets
+    }
+    kept = {
+        name: snippet
+        for name, snippet in existing.items()
+        if not (
+            name in managed_names
+            or str(snippet.get("description", "")).startswith(
+                GLOSSARY_DESCRIPTION_PREFIX
+            )
+        )
+    }
+    generated = {
+        name: snippet
+        for workspace in sorted(registry)
+        for name, snippet in registry[workspace].items()
+    }
+    return {**kept, **generated}
+
+
 class SnippetConfig:
     def __init__(
         self,
@@ -199,6 +294,23 @@ def sync_snippets(
 
     entries.sort(key=lambda entry: (entry.entry_type, entry.key))
     new_snippets = generate_snippets(entries)
-    merged = merge_snippets(snippets_path, new_snippets)
-    _write_json_atomic(snippets_path, merged)
+    registry_path = _workspace_registry_path(snippets_path)
+    workspace_key = str(workspace_root.resolve())
+
+    with _snippet_file_lock(snippets_path):
+        raw_registry = _read_json_object(registry_path)
+        registry = {
+            workspace: snippets
+            for workspace, snippets in raw_registry.items()
+            if isinstance(snippets, dict)
+        }
+        stale_names = set(registry.get(workspace_key, {}))
+        registry[workspace_key] = new_snippets
+        merged = _merge_workspace_snippets(
+            snippets_path,
+            registry,
+            stale_names,
+        )
+        _write_json_atomic(registry_path, registry)
+        _write_json_atomic(snippets_path, merged)
     return merged

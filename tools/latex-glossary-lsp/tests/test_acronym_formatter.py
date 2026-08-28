@@ -31,6 +31,19 @@ class AcronymFormatterTests(unittest.TestCase):
             ],
         )
 
+    def test_preserves_inter_entry_comments(self) -> None:
+        content = (
+            r"\newacronym{z}{Z}{zulu}" + "\n"
+            "% keep this comment\n"
+            r"\newacronym{a}{A}{alpha}" + "\n"
+        )
+        formatted = format_acronyms_content(content)
+        self.assertIn("% keep this comment", formatted)
+        self.assertLess(
+            formatted.index(r"\newacronym{a}"),
+            formatted.index(r"\newacronym{z}"),
+        )
+
     def test_preserves_optional_square_bracket_arguments(self) -> None:
         content = (
             r"\newacronym{z}{ZZ}{zulu}" + "\n"

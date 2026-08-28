@@ -29,6 +29,15 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(entry.short, "cDFT")
         self.assertEqual(entry.description, "constrained dft")
 
+    def test_parses_acronym_plural_fields(self) -> None:
+        content = (
+            r"\newacronym[plural={CPUs},longplural={central processing units}]"
+            r"{cpu}{CPU}{central processing unit}"
+        )
+        entry = parse_acronyms(content)[0]
+        self.assertEqual(entry.plural, "CPUs")
+        self.assertEqual(entry.longplural, "central processing units")
+
     def test_symbol_entry(self) -> None:
         content = r"""
 \newglossaryentry{carrier}{
@@ -42,6 +51,25 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(entry.key, "carrier")
         self.assertIn("C", entry.short)
         self.assertEqual(entry.description, "carrier")
+
+
+    def test_ignores_commented_and_malformed_definitions(self) -> None:
+        content = (
+            "% \\newacronym{commented}{C}{commented}\n"
+            r"\newacronym{valid}{V}{valid}"
+            "\n"
+            r"\newacronym{broken}{B}{"
+        )
+        entries = parse_acronyms(content)
+        self.assertEqual([entry.key for entry in entries], ["valid"])
+
+        symbols = parse_symbols(
+            "% \\newglossaryentry{commented}{name={C},description={commented}}\n"
+            r"\newglossaryentry{valid}{name={V},description={valid}}"
+            "\n"
+            r"\newglossaryentry{broken}{name={"
+        )
+        self.assertEqual([entry.key for entry in symbols], ["valid"])
 
     def test_strip_ce_command(self) -> None:
         self.assertEqual(strip_latex_markup(r"\ce{SiO2}"), "SiO2")
@@ -73,6 +101,42 @@ class SnippetPrefixTests(unittest.TestCase):
             snippet["prefix"],
             ["d-a", "DA", "donor-acceptor", "donor acceptor"],
         )
+
+    def test_plural_snippet_requires_both_plural_fields(self) -> None:
+        with_plural = GlossaryEntry(
+            key="cpu",
+            short="CPU",
+            description="central processing unit",
+            entry_type="acronym",
+            plural="CPUs",
+            longplural="central processing units",
+        )
+        without_longplural = GlossaryEntry(
+            key="cpu",
+            short="CPU",
+            description="central processing unit",
+            entry_type="acronym",
+            plural="CPUs",
+        )
+
+        snippets = entry_to_snippets(with_plural)
+        self.assertEqual(snippets["glspl · cpu"]["body"], [r"\glspl{cpu}$0"])
+        self.assertEqual(
+            snippets["glspl · cpu"]["prefix"],
+            ["cpu", "CPUs", "central processing units"],
+        )
+        self.assertNotIn("glspl · cpu", entry_to_snippets(without_longplural))
+
+    def test_plural_snippet_only_supports_acronyms(self) -> None:
+        entry = GlossaryEntry(
+            key="cpu",
+            short="CPU",
+            description="central processing unit",
+            entry_type="symbol",
+            plural="CPUs",
+            longplural="central processing units",
+        )
+        self.assertNotIn("glspl · cpu", entry_to_snippets(entry))
 
     def test_symbol_prefix_is_tag_with_dash_variants(self) -> None:
         entry = GlossaryEntry(
@@ -169,6 +233,39 @@ class SnippetSyncTests(unittest.TestCase):
             self.assertNotIn("gls · old", merged)
             self.assertIn("gls · new", merged)
 
+
+    def test_sync_preserves_generated_snippets_from_other_workspaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root_a = base / "project-a"
+            root_b = base / "project-b"
+            for root in (root_a, root_b):
+                (root / "src").mkdir(parents=True)
+                (root / "src/symbols.tex").write_text("", encoding="utf-8")
+            (root_a / "src/acronyms.tex").write_text(
+                r"\newacronym{a}{A}{project a}",
+                encoding="utf-8",
+            )
+            (root_b / "src/acronyms.tex").write_text(
+                r"\newacronym{b}{B}{project b}",
+                encoding="utf-8",
+            )
+            shared = base / "latex.json"
+            config = {
+                "acronymsFile": "src/acronyms.tex",
+                "symbolsFile": "src/symbols.tex",
+                "snippetsFile": str(shared),
+            }
+
+            sync_snippets(root_a, config)
+            merged = sync_snippets(root_b, config)
+            self.assertIn("gls · a", merged)
+            self.assertIn("gls · b", merged)
+
+            (root_a / "src/acronyms.tex").write_text("", encoding="utf-8")
+            merged = sync_snippets(root_a, config)
+            self.assertNotIn("gls · a", merged)
+            self.assertIn("gls · b", merged)
 
 class ServerHandlerTests(unittest.TestCase):
     def test_initialized_accepts_none_notification_param(self) -> None:
@@ -298,6 +395,82 @@ class ServerHandlerTests(unittest.TestCase):
         self.assertEqual(len(documents), 1)
         self.assertEqual(documents[0].uri, "file:///project/src/ch/intro.tex")
 
+
+    def test_full_document_range_handles_trailing_newline(self) -> None:
+        from latex_glossary_lsp.server import _full_document_range
+
+        result = _full_document_range("first\nsecond\n")
+        self.assertEqual(result.start.line, 0)
+        self.assertEqual(result.start.character, 0)
+        self.assertEqual(result.end.line, 2)
+        self.assertEqual(result.end.character, 0)
+
+    def test_workspace_edit_path_constructs_protocol_params(self) -> None:
+        from unittest.mock import MagicMock
+
+        from latex_glossary_lsp.server import _apply_full_document_text
+
+        ls = MagicMock()
+        _apply_full_document_text(ls, "file:///project/a.tex", "a\n", "b\n")
+        params = ls.workspace_apply_edit.call_args.args[0]
+        edit = params.edit.document_changes[0].edits[0]
+        self.assertEqual(edit.new_text, "b\n")
+        self.assertEqual((edit.range.end.line, edit.range.end.character), (1, 0))
+
+    def test_load_entries_prefers_unsaved_glossary_document(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from latex_glossary_lsp.server import (
+            GlossarySnippetLanguageServer,
+            _load_glossary_entries,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "src").mkdir()
+            acronyms = root / "src/acronyms.tex"
+            acronyms.write_text(
+                r"\newacronym{disk}{DISK}{disk entry}",
+                encoding="utf-8",
+            )
+            (root / "src/symbols.tex").write_text("", encoding="utf-8")
+
+            ls = GlossarySnippetLanguageServer()
+            ls.workspace_root = root
+            document = MagicMock(source=r"\newacronym{open}{OPEN}{open entry}")
+            workspace = MagicMock()
+            workspace.get_text_document.return_value = document
+            with patch.object(
+                type(ls),
+                "workspace",
+                new_callable=lambda: property(lambda self: workspace),
+            ):
+                _load_glossary_entries(ls)
+
+        self.assertEqual([entry.key for entry in ls.glossary_entries], ["open"])
+
+    def test_did_change_refreshes_all_open_documents(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from lsprotocol.types import (
+            DidChangeTextDocumentParams,
+            TextDocumentIdentifier,
+        )
+        from latex_glossary_lsp.server import (
+            GlossarySnippetLanguageServer,
+            did_change,
+        )
+
+        ls = GlossarySnippetLanguageServer()
+        params = DidChangeTextDocumentParams(
+            text_document=TextDocumentIdentifier(uri="file:///project/ch/intro.tex"),
+            content_changes=[],
+        )
+        with patch(
+            "latex_glossary_lsp.server._refresh_glossary_diagnostics"
+        ) as refresh:
+            did_change(ls, params)
+        refresh.assert_called_once_with(ls)
 
 class HoverContentTests(unittest.TestCase):
     def test_hover_markdown_uses_short_and_description(self) -> None:

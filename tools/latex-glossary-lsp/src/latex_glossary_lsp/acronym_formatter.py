@@ -5,7 +5,11 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from latex_glossary_lsp.parser import _parse_braced_argument, strip_latex_markup
+from latex_glossary_lsp.parser import (
+    _find_command_outside_comments,
+    _parse_braced_argument,
+    strip_latex_markup,
+)
 
 _ACRONYM_COMMAND = r"\newacronym"
 
@@ -14,6 +18,8 @@ _ACRONYM_COMMAND = r"\newacronym"
 class AcronymBlock:
     text: str
     sort_key: str
+    start: int
+    end: int
 
 
 def _skip_optional_square_brackets(text: str, start: int) -> int:
@@ -44,9 +50,9 @@ def _parse_acronym_block(content: str, start: int) -> tuple[AcronymBlock, int]:
     short, cursor = _parse_braced_argument(content, cursor)
     _long_form, cursor = _parse_braced_argument(content, cursor)
 
-    text = content[start:cursor].strip()
+    text = content[start:cursor]
     sort_key = strip_latex_markup(short).casefold()
-    return AcronymBlock(text=text, sort_key=sort_key), cursor
+    return AcronymBlock(text=text, sort_key=sort_key, start=start, end=cursor), cursor
 
 
 def parse_acronym_blocks(content: str) -> list[AcronymBlock]:
@@ -54,10 +60,16 @@ def parse_acronym_blocks(content: str) -> list[AcronymBlock]:
     search_from = 0
 
     while True:
-        start = content.find(_ACRONYM_COMMAND, search_from)
+        start = _find_command_outside_comments(
+            content, _ACRONYM_COMMAND, search_from
+        )
         if start == -1:
             break
-        block, cursor = _parse_acronym_block(content, start)
+        try:
+            block, cursor = _parse_acronym_block(content, start)
+        except ValueError:
+            search_from = start + len(_ACRONYM_COMMAND)
+            continue
         blocks.append(block)
         search_from = cursor
 
@@ -69,17 +81,17 @@ def format_acronyms_content(content: str) -> str:
     if not blocks:
         return content
 
-    first_start = content.find(_ACRONYM_COMMAND)
-    last_block = blocks[-1]
-    last_end = content.rfind(last_block.text) + len(last_block.text)
-
-    prefix = content[:first_start]
-    suffix = content[last_end:].lstrip("\n\r")
+    prefix = content[: blocks[0].start]
+    suffix = content[blocks[-1].end :]
+    gaps = [
+        content[previous.end : current.start]
+        for previous, current in zip(blocks, blocks[1:])
+    ]
 
     sorted_blocks = sorted(blocks, key=lambda block: block.sort_key)
-    body = "\n".join(block.text for block in sorted_blocks)
-    if body:
-        body += "\n"
+    body = sorted_blocks[0].text
+    for gap, block in zip(gaps, sorted_blocks[1:]):
+        body += gap + block.text
 
     return prefix + body + suffix
 

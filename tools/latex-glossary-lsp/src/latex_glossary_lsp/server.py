@@ -19,6 +19,7 @@ from lsprotocol.types import (
     TEXT_DOCUMENT_WILL_SAVE_WAIT_UNTIL,
     WORKSPACE_DID_CHANGE_CONFIGURATION,
     WORKSPACE_DID_CHANGE_WATCHED_FILES,
+    ApplyWorkspaceEditParams,
     CodeAction,
     CodeActionKind,
     CodeActionParams,
@@ -32,6 +33,8 @@ from lsprotocol.types import (
     DidChangeWatchedFilesParams,
     DidChangeWatchedFilesRegistrationOptions,
     DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams,
     DocumentFormattingParams,
     FileChangeType,
     FileSystemWatcher,
@@ -39,7 +42,6 @@ from lsprotocol.types import (
     HoverParams,
     InitializeParams,
     Location,
-    LocationLink,
     MarkupContent,
     MarkupKind,
     OptionalVersionedTextDocumentIdentifier,
@@ -68,14 +70,14 @@ from latex_glossary_lsp.glossary_lint import (
 )
 from latex_glossary_lsp.parser import (
     GlossaryEntry,
-    parse_acronyms_file,
-    parse_symbols_file,
+    parse_acronyms,
+    parse_symbols,
 )
-from latex_glossary_lsp.snippets import SnippetConfig, sync_snippets
 from latex_glossary_lsp.symbol_formatter import (
     format_symbols_content,
     format_symbols_file,
 )
+from latex_glossary_lsp.snippets import SnippetConfig, sync_snippets
 
 logger = logging.getLogger(__name__)
 
@@ -228,10 +230,12 @@ def _full_document_range(text: str) -> Range:
     if not text:
         return Range(start=Position(0, 0), end=Position(0, 0))
 
-    lines = text.splitlines(keepends=True)
-    end_line = max(len(lines) - 1, 0)
-    end_character = len(lines[-1].rstrip("\n\r"))
-    return Range(start=Position(0, 0), end=Position(end_line, end_character))
+    lines = text.splitlines()
+    if text.endswith(("\n", "\r")):
+        end = Position(line=len(lines), character=0)
+    else:
+        end = Position(line=len(lines) - 1, character=len(lines[-1]))
+    return Range(start=Position(0, 0), end=end)
 
 
 def _format_glossary_text(
@@ -332,25 +336,28 @@ def _load_glossary_entries(ls: GlossarySnippetLanguageServer) -> list[GlossaryEn
     entries: list[GlossaryEntry] = []
     definitions: dict[str, Location] = {}
 
-    acronyms_path = ls.workspace_root / ls.config.acronyms_file
-    symbols_path = ls.workspace_root / ls.config.symbols_file
+    configured_files = (
+        (ls.config.acronyms_file, parse_acronyms),
+        (ls.config.symbols_file, parse_symbols),
+    )
+    for relative_file, parser in configured_files:
+        path = (ls.workspace_root / relative_file).resolve()
+        uri = path.as_uri()
+        try:
+            text = _read_document_text(ls, uri, path)
+        except OSError:
+            continue
 
-    if acronyms_path.is_file():
-        for entry in parse_acronyms_file(acronyms_path):
+        try:
+            parsed_entries = parser(text)
+        except ValueError:
+            logger.exception("Failed to parse glossary source %s", path)
+            continue
+
+        for entry in parsed_entries:
             entries.append(entry)
             if entry.range is not None:
-                definitions[entry.key] = Location(
-                    uri=acronyms_path.as_uri(),
-                    range=entry.range,
-                )
-    if symbols_path.is_file():
-        for entry in parse_symbols_file(symbols_path):
-            entries.append(entry)
-            if entry.range is not None:
-                definitions[entry.key] = Location(
-                    uri=symbols_path.as_uri(),
-                    range=entry.range,
-                )
+                definitions[entry.key] = Location(uri=uri, range=entry.range)
 
     ls.glossary_entries = entries
     ls.entry_definitions = definitions
@@ -608,7 +615,6 @@ def initialized(
         )
     )
 
-
 @server.feature(TEXT_DOCUMENT_DID_OPEN)
 def did_open(
     ls: GlossarySnippetLanguageServer,
@@ -616,7 +622,9 @@ def did_open(
 ) -> None:
     uri = params.text_document.uri
     logger.debug("Opened %s", uri)
-    _publish_glossary_diagnostics(ls, uri, params.text_document.text)
+    if _is_glossary_source_uri(ls, uri):
+        _load_glossary_entries(ls)
+    _refresh_glossary_diagnostics(ls)
 
 
 @server.feature(TEXT_DOCUMENT_DID_CHANGE)
@@ -624,7 +632,10 @@ def did_change(
     ls: GlossarySnippetLanguageServer,
     params: DidChangeTextDocumentParams,
 ) -> None:
-    _publish_glossary_diagnostics(ls, params.text_document.uri)
+    uri = params.text_document.uri
+    if _is_glossary_source_uri(ls, uri):
+        _load_glossary_entries(ls)
+    _refresh_glossary_diagnostics(ls)
 
 
 @server.feature(TEXT_DOCUMENT_DID_CLOSE)
@@ -634,9 +645,12 @@ def did_close(
 ) -> None:
     uri = params.text_document.uri
     logger.debug("Closed %s", uri)
+    if _is_glossary_source_uri(ls, uri):
+        _load_glossary_entries(ls)
     ls.text_document_publish_diagnostics(
-        PublishDiagnosticsParams(uri=uri, diagnostics=[]),
+        PublishDiagnosticsParams(uri=uri, diagnostics=[])
     )
+    _refresh_glossary_diagnostics(ls)
 
 
 @server.feature(TEXT_DOCUMENT_HOVER)

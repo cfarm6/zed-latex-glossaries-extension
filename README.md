@@ -8,7 +8,8 @@ save.
 - **Snippets** — `\newacronym{key}{...}{...}` in
   `src/acronyms.tex` and `\newglossaryentry{key}{type=symbols,...}`
   in `src/symbols.tex` become `gls · ...` snippets in
-  `~/.config/zed/snippets/latex.json`.
+  `~/.config/zed/snippets/latex.json`. Acronyms with both `plural={...}`
+  and `longplural={...}` options also get `glspl · ...` snippets.
 - **Hover** — `\gls{key}` (and `\Gls`, `\glspl`, `\acrfull`, …)
   shows the short form and long description.
 - **Go to definition** — Ctrl/Cmd-click jumps to the
@@ -77,10 +78,14 @@ Create `.zed/settings.json` in your LaTeX project if the defaults
 
 ```json
 {
-  "latex-glossary-lsp": {
-    "acronymsFile": "src/acronyms.tex",
-    "symbolsFile": "src/symbols.tex",
-    "snippetsFile": "~/.config/zed/snippets/latex.json"
+  "lsp": {
+    "latex-glossary-lsp": {
+      "settings": {
+        "acronymsFile": "src/acronyms.tex",
+        "symbolsFile": "src/symbols.tex",
+        "snippetsFile": "~/.config/zed/snippets/latex.json"
+      }
+    }
   }
 }
 ```

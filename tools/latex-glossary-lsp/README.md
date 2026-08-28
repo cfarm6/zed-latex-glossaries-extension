@@ -9,19 +9,22 @@ installation.
 ## Behaviour
 
 On every save of a `.tex` file in the workspace, the server
-regenerates `~/.config/zed/snippets/latex.json` with one snippet
-per `\newacronym{key}{...}{...}` and
-`\newglossaryentry{key}{type=symbols,...}` entry. Snippets whose
-description starts with `(glossary)` are owned by the server;
-manual snippets are preserved.
+regenerates `~/.config/zed/snippets/latex.json` with one `gls · ...`
+snippet per `\newacronym{key}{...}{...}` and
+`\newglossaryentry{key}{type=symbols,...}` entry. Acronym entries
+that provide both `plural={...}` and `longplural={...}` options also
+get a `glspl · ...` snippet. Snippets whose description starts with
+`(glossary)` are owned by the server; manual snippets are preserved.
 
 - For acronyms, the prefix lists the key, the short form, and the
   long form (e.g. `["pdms", "PDMS", "polydimethylsiloxane"]`),
   including spaced variants when the long form contains dashes.
+- Plural acronym prefixes list the key, the `plural` option, and the
+  `longplural` option. They expand to `\glspl{key}`.
 - For symbols, the prefix is the tag, plus a spaced variant when
   the tag contains dashes (e.g. `["ipr-iao", "ipr iao"]`).
 
-Generated snippets expand to `\gls{key}`.
+Generated snippets expand to `\gls{key}` or `\glspl{key}`.
 
 If the saved file is `acronyms.tex`, the server sorts its
 `\newacronym` entries by short form. If it is `symbols.tex`, the

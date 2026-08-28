@@ -185,9 +185,12 @@ def _mask_for_lint(source: str) -> str:
             _blank_range(masked, index, end)
             index = end
             continue
-
         if char == "\\":
-            index = _mask_latex_command(source, masked, index)
+            try:
+                index = _mask_latex_command(source, masked, index)
+            except ValueError:
+                _blank_range(masked, index, len(source))
+                index = len(source)
             continue
 
         index += 1
@@ -331,13 +334,17 @@ def _iter_references(source: str) -> Iterator[GlossaryReference]:
             index = max(cursor, index + 1)
             continue
 
-        cursor = _skip_optional_square_brackets(source, cursor)
-        if cursor >= len(source) or source[cursor] != "{":
-            index = cursor
-            continue
+        try:
+            cursor = _skip_optional_square_brackets(source, cursor)
+            if cursor >= len(source) or source[cursor] != "{":
+                index = cursor
+                continue
 
-        arg_start = cursor
-        key, arg_end = _parse_braced_argument(source, cursor)
+            arg_start = cursor
+            key, arg_end = _parse_braced_argument(source, cursor)
+        except ValueError:
+            index = cursor + 1
+            continue
         yield GlossaryReference(
             command=command,
             key=key.strip(),
