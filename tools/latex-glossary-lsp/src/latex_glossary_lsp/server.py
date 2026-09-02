@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -9,6 +10,7 @@ from lsprotocol.types import (
     INITIALIZE,
     INITIALIZED,
     TEXT_DOCUMENT_CODE_ACTION,
+    TEXT_DOCUMENT_COMPLETION,
     TEXT_DOCUMENT_DEFINITION,
     TEXT_DOCUMENT_DID_CHANGE,
     TEXT_DOCUMENT_DID_CLOSE,
@@ -23,6 +25,9 @@ from lsprotocol.types import (
     CodeAction,
     CodeActionKind,
     CodeActionParams,
+    CompletionItem,
+    CompletionItemKind,
+    CompletionParams,
     ConfigurationItem,
     ConfigurationParams,
     DefinitionParams,
@@ -41,6 +46,7 @@ from lsprotocol.types import (
     Hover,
     HoverParams,
     InitializeParams,
+    InsertTextFormat,
     Location,
     MarkupContent,
     MarkupKind,
@@ -77,15 +83,23 @@ from latex_glossary_lsp.symbol_formatter import (
     format_symbols_content,
     format_symbols_file,
 )
-from latex_glossary_lsp.snippets import SnippetConfig, sync_snippets
 
 logger = logging.getLogger(__name__)
+
+MATH_SYMBOL_HOVER = "latex-glossary-lsp/mathSymbolHover"
+
 
 WATCHED_FILE_PATTERNS = (
     "**/*.tex",
     "src/acronyms.tex",
     "src/symbols.tex",
 )
+
+
+@dataclass
+class GlossaryConfig:
+    acronyms_file: str = "src/acronyms.tex"
+    symbols_file: str = "src/symbols.tex"
 
 
 class GlossarySnippetLanguageServer(LanguageServer):
@@ -95,7 +109,7 @@ class GlossarySnippetLanguageServer(LanguageServer):
             "v0.1.0",
             text_document_sync_kind=TextDocumentSyncKind.Incremental,
         )
-        self.config = SnippetConfig()
+        self.config = GlossaryConfig()
         self.workspace_root: Path | None = None
         self.glossary_entries: list[GlossaryEntry] = []
         self.entry_definitions: dict[str, Location] = {}
@@ -131,8 +145,6 @@ def _update_config_from_dict(options: dict[str, Any] | None) -> None:
         server.config.acronyms_file = str(options["acronymsFile"])
     if "symbolsFile" in options:
         server.config.symbols_file = str(options["symbolsFile"])
-    if "snippetsFile" in options:
-        server.config.snippets_file = str(options["snippetsFile"])
 
 
 def _apply_workspace_configuration(
@@ -150,7 +162,8 @@ def _request_workspace_configuration(ls: GlossarySnippetLanguageServer) -> None:
     def handle_configuration(config: Any) -> None:
         try:
             _apply_workspace_configuration(ls, config)
-            _maybe_sync("workspaceConfiguration")
+            _load_glossary_entries(ls)
+            _refresh_glossary_diagnostics(ls)
             logger.info("Loaded latex-glossary-lsp workspace configuration")
         except Exception:
             logger.exception(
@@ -500,6 +513,38 @@ def _entry_for_key(
     return None
 
 
+def _completion_items_for_entry(entry: GlossaryEntry) -> list[CompletionItem]:
+    commands = [("gls", entry.short, entry.description)]
+    if entry.entry_type == "acronym" and entry.plural and entry.longplural:
+        commands.append(("glspl", entry.plural, entry.longplural))
+
+    return [
+        CompletionItem(
+            label=f"{command} · {entry.key}",
+            detail=f"{short} — {description}",
+            kind=CompletionItemKind.Snippet,
+            insert_text=f"\\{command}{{{entry.key}}}$0",
+            insert_text_format=InsertTextFormat.Snippet,
+            filter_text=entry.key,
+        )
+        for command, short, description in commands
+    ]
+
+
+@server.feature(TEXT_DOCUMENT_COMPLETION)
+def completion(
+    ls: GlossarySnippetLanguageServer,
+    params: CompletionParams,
+) -> list[CompletionItem] | None:
+    if not params.text_document.uri.endswith(".tex"):
+        return None
+    return [
+        item
+        for entry in ls.glossary_entries
+        for item in _completion_items_for_entry(entry)
+    ]
+
+
 def _publish_glossary_diagnostics(
     ls: GlossarySnippetLanguageServer,
     uri: str,
@@ -527,32 +572,10 @@ def _refresh_glossary_diagnostics(ls: GlossarySnippetLanguageServer) -> None:
         _publish_glossary_diagnostics(ls, document.uri, document.source)
 
 
-def _maybe_sync(reason: str) -> None:
-    if server.workspace_root is None:
-        logger.warning("Skipping snippet sync (%s): workspace root unknown", reason)
-        return
-
-    try:
-        merged = sync_snippets(server.workspace_root, server.config)
-        glossary_count = len(
-            [
-                snippet
-                for snippet in merged.values()
-                if str(snippet.get("description", "")).startswith("(glossary)")
-            ]
-        )
-        logger.info("Synced %d glossary snippets (%s)", glossary_count, reason)
-        _load_glossary_entries(server)
-        _refresh_glossary_diagnostics(server)
-    except Exception:
-        logger.exception("Failed to sync glossary snippets (%s)", reason)
-
-
 def _path_matches_config(relative_path: str) -> bool:
     return relative_path in {
         server.config.acronyms_file,
         server.config.symbols_file,
-        server.config.snippets_file,
     }
 
 
@@ -577,7 +600,6 @@ def initialize(ls: GlossarySnippetLanguageServer, params: InitializeParams) -> N
         _update_config_from_dict(params.initialization_options)
 
     _load_glossary_entries(ls)
-    _maybe_sync("initialize")
 
 
 @server.feature(WORKSPACE_DID_CHANGE_CONFIGURATION)
@@ -589,7 +611,6 @@ def did_change_configuration(
     if isinstance(settings, dict):
         _update_config_from_dict(settings)
         _load_glossary_entries(ls)
-        _maybe_sync("didChangeConfiguration")
         _refresh_glossary_diagnostics(ls)
 
 
@@ -682,6 +703,79 @@ def hover(
             value=_hover_markdown_for_entry(entry),
         ),
         range=reference.range,
+    )
+
+
+def _math_symbol_hover_data(
+    ls: GlossarySnippetLanguageServer,
+    uri: str,
+    position: Position,
+) -> dict[str, Any] | None:
+    if not _is_lintable_tex_uri(ls, uri):
+        return None
+
+    try:
+        text = ls.workspace.get_text_document(uri).source
+    except Exception:
+        return None
+
+    reference = find_glossary_reference_at_position(text, position)
+    if reference is None:
+        return None
+
+    entry = _entry_for_key(ls, reference.key)
+    if entry is None or not entry.math_latex:
+        return None
+
+    return {
+        "description": entry.description,
+        "key": entry.key,
+        "latex": entry.math_latex,
+        "range": {
+            "end": {
+                "character": reference.range.end.character,
+                "line": reference.range.end.line,
+            },
+            "start": {
+                "character": reference.range.start.character,
+                "line": reference.range.start.line,
+            },
+        },
+    }
+
+
+def _request_field(value: Any, *names: str) -> Any:
+    for name in names:
+        field = (
+            value.get(name)
+            if isinstance(value, dict)
+            else getattr(value, name, None)
+        )
+        if field is not None:
+            return field
+    return None
+
+
+@server.feature(MATH_SYMBOL_HOVER)
+def math_symbol_hover(
+    ls: GlossarySnippetLanguageServer,
+    params: Any,
+) -> dict[str, Any] | None:
+    text_document = _request_field(params, "textDocument", "text_document")
+    position = _request_field(params, "position")
+    if text_document is None or position is None:
+        return None
+
+    uri = _request_field(text_document, "uri")
+    line = _request_field(position, "line")
+    character = _request_field(position, "character")
+    if not isinstance(uri, str) or not isinstance(line, int) or not isinstance(character, int):
+        return None
+
+    return _math_symbol_hover_data(
+        ls,
+        uri,
+        Position(line=line, character=character),
     )
 
 
@@ -790,10 +884,9 @@ def did_save(
     if _is_glossary_source_uri(ls, uri):
         _maybe_format_glossary_file(ls, uri, reason=f"didSave:{relative_path or uri}")
 
-    if relative_path and (
-        relative_path.endswith(".tex") or _path_matches_config(relative_path)
-    ):
-        _maybe_sync(f"didSave:{relative_path}")
+    if relative_path and relative_path.endswith(".tex"):
+        _load_glossary_entries(ls)
+        _refresh_glossary_diagnostics(ls)
 
     if _is_lintable_tex_uri(ls, uri):
         _publish_glossary_diagnostics(ls, uri)
@@ -818,7 +911,7 @@ def did_change_watched_files(
                     change.uri,
                     reason=f"didChangeWatchedFiles:{relative_path}",
                 )
-            _maybe_sync(f"didChangeWatchedFiles:{relative_path}")
+            _load_glossary_entries(ls)
             _refresh_glossary_diagnostics(ls)
             return
 

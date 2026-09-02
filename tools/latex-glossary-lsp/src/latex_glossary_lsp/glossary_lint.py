@@ -12,7 +12,40 @@ from latex_glossary_lsp.parser import (
     _skip_optional_square_brackets,
     offset_to_position,
 )
-from latex_glossary_lsp.snippets import entry_spelling_variants
+
+
+def _expand_dash_variants(text: str) -> list[str]:
+    value = text.strip()
+    if not value or "-" not in value:
+        return [value] if value else []
+    return [value, value.replace("-", " ")]
+
+
+def entry_spelling_variants(entry: GlossaryEntry) -> list[tuple[str, bool]]:
+    """Return literal spellings to lint against as (text, case_sensitive)."""
+    variants: list[tuple[str, bool]] = []
+    seen: set[tuple[str, bool]] = set()
+
+    def add(text: str, case_sensitive: bool) -> None:
+        value = text.strip()
+        if value and (value, case_sensitive) not in seen:
+            seen.add((value, case_sensitive))
+            variants.append((value, case_sensitive))
+
+    if entry.entry_type == "acronym":
+        add(entry.short, True)
+        for text in _expand_dash_variants(entry.description):
+            add(text, False)
+    elif entry.entry_type == "symbol":
+        for text in _expand_dash_variants(entry.key):
+            add(text, False)
+        if len(entry.description.split()) >= 2 or len(entry.description) >= 12:
+            for text in _expand_dash_variants(entry.description):
+                add(text, False)
+    else:
+        add(entry.key, False)
+    return variants
+
 
 REFERENCE_COMMANDS = frozenset(
     {

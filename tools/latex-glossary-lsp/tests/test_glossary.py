@@ -1,8 +1,7 @@
-"""Tests for glossary snippet LSP."""
+"""Tests for the glossary language server."""
 
 from __future__ import annotations
 
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -13,11 +12,6 @@ from latex_glossary_lsp.parser import (
     parse_acronyms,
     parse_symbols,
     strip_latex_markup,
-)
-from latex_glossary_lsp.snippets import (
-    GLOSSARY_DESCRIPTION_PREFIX,
-    entry_to_snippets,
-    sync_snippets,
 )
 
 
@@ -50,6 +44,7 @@ class ParserTests(unittest.TestCase):
         entry = parse_symbols(content)[0]
         self.assertEqual(entry.key, "carrier")
         self.assertIn("C", entry.short)
+        self.assertEqual(entry.math_latex, r"\mathscr{C}")
         self.assertEqual(entry.description, "carrier")
 
 
@@ -75,35 +70,33 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(strip_latex_markup(r"\ce{SiO2}"), "SiO2")
 
 
-class SnippetPrefixTests(unittest.TestCase):
-    def test_acronym_prefix_includes_key_short_and_long_form(self) -> None:
+class CompletionTests(unittest.TestCase):
+    def test_completion_item_inserts_gls_snippet(self) -> None:
+        from lsprotocol.types import CompletionItemKind, InsertTextFormat
+
+        from latex_glossary_lsp.server import _completion_items_for_entry
+
         entry = GlossaryEntry(
             key="pdms",
             short="PDMS",
             description="polydimethylsiloxane",
             entry_type="acronym",
         )
-        snippet = entry_to_snippets(entry)["gls · pdms"]
-        self.assertEqual(
-            snippet["prefix"],
-            ["pdms", "PDMS", "polydimethylsiloxane"],
-        )
 
-    def test_acronym_prefix_includes_dash_and_space_full_name_variants(self) -> None:
-        entry = GlossaryEntry(
-            key="d-a",
-            short="DA",
-            description="donor-acceptor",
-            entry_type="acronym",
-        )
-        snippet = entry_to_snippets(entry)["gls · d-a"]
-        self.assertEqual(
-            snippet["prefix"],
-            ["d-a", "DA", "donor-acceptor", "donor acceptor"],
-        )
+        items = _completion_items_for_entry(entry)
 
-    def test_plural_snippet_requires_both_plural_fields(self) -> None:
-        with_plural = GlossaryEntry(
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].label, "gls · pdms")
+        self.assertEqual(items[0].detail, "PDMS — polydimethylsiloxane")
+        self.assertEqual(items[0].filter_text, "pdms")
+        self.assertEqual(items[0].insert_text, r"\gls{pdms}$0")
+        self.assertEqual(items[0].insert_text_format, InsertTextFormat.Snippet)
+        self.assertEqual(items[0].kind, CompletionItemKind.Snippet)
+
+    def test_completion_items_include_plural_acronym_only(self) -> None:
+        from latex_glossary_lsp.server import _completion_items_for_entry
+
+        acronym = GlossaryEntry(
             key="cpu",
             short="CPU",
             description="central processing unit",
@@ -111,24 +104,7 @@ class SnippetPrefixTests(unittest.TestCase):
             plural="CPUs",
             longplural="central processing units",
         )
-        without_longplural = GlossaryEntry(
-            key="cpu",
-            short="CPU",
-            description="central processing unit",
-            entry_type="acronym",
-            plural="CPUs",
-        )
-
-        snippets = entry_to_snippets(with_plural)
-        self.assertEqual(snippets["glspl · cpu"]["body"], [r"\glspl{cpu}$0"])
-        self.assertEqual(
-            snippets["glspl · cpu"]["prefix"],
-            ["cpu", "CPUs", "central processing units"],
-        )
-        self.assertNotIn("glspl · cpu", entry_to_snippets(without_longplural))
-
-    def test_plural_snippet_only_supports_acronyms(self) -> None:
-        entry = GlossaryEntry(
+        symbol = GlossaryEntry(
             key="cpu",
             short="CPU",
             description="central processing unit",
@@ -136,136 +112,53 @@ class SnippetPrefixTests(unittest.TestCase):
             plural="CPUs",
             longplural="central processing units",
         )
-        self.assertNotIn("glspl · cpu", entry_to_snippets(entry))
 
-    def test_symbol_prefix_is_tag_with_dash_variants(self) -> None:
-        entry = GlossaryEntry(
-            key="ipr-iao",
-            short="IPR_IAO",
-            description="inverse participation ratio",
-            entry_type="symbol",
+        self.assertEqual(
+            [item.insert_text for item in _completion_items_for_entry(acronym)],
+            [r"\gls{cpu}$0", r"\glspl{cpu}$0"],
         )
-        snippet = entry_to_snippets(entry)["gls · ipr-iao"]
-        self.assertEqual(snippet["prefix"], ["ipr-iao", "ipr iao"])
-
-    def test_symbol_prefix_without_dash_is_single_tag(self) -> None:
-        entry = GlossaryEntry(
-            key="carrier",
-            short="C",
-            description="carrier",
-            entry_type="symbol",
+        self.assertEqual(
+            [item.insert_text for item in _completion_items_for_entry(symbol)],
+            [r"\gls{cpu}$0"],
         )
-        snippet = entry_to_snippets(entry)["gls · carrier"]
-        self.assertEqual(snippet["prefix"], "carrier")
 
+    def test_completion_returns_items_for_tex_only(self) -> None:
+        from lsprotocol.types import CompletionParams, Position, TextDocumentIdentifier
 
-class SnippetSyncTests(unittest.TestCase):
-    def test_sync_writes_zed_object_format(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "src").mkdir()
-            (root / "src/acronyms.tex").write_text(
-                r"\newacronym{foo}{FOO}{a test acronym}",
-                encoding="utf-8",
+        from latex_glossary_lsp.server import (
+            GlossarySnippetLanguageServer,
+            completion,
+        )
+
+        ls = GlossarySnippetLanguageServer()
+        ls.glossary_entries = [
+            GlossaryEntry(
+                key="pdms",
+                short="PDMS",
+                description="polydimethylsiloxane",
+                entry_type="acronym",
             )
-            (root / "src/symbols.tex").write_text("", encoding="utf-8")
+        ]
 
-            merged = sync_snippets(
-                root,
-                {
-                    "acronymsFile": "src/acronyms.tex",
-                    "symbolsFile": "src/symbols.tex",
-                    "snippetsFile": ".zed/snippets/latex.json",
-                },
-            )
+        tex_items = completion(
+            ls,
+            CompletionParams(
+                text_document=TextDocumentIdentifier(uri="file:///project/main.tex"),
+                position=Position(line=0, character=0),
+            ),
+        )
+        other_items = completion(
+            ls,
+            CompletionParams(
+                text_document=TextDocumentIdentifier(uri="file:///project/notes.md"),
+                position=Position(line=0, character=0),
+            ),
+        )
 
-            self.assertIn("gls · foo", merged)
-            snippet = merged["gls · foo"]
-            self.assertEqual(snippet["prefix"], ["foo", "FOO", "a test acronym"])
-            self.assertEqual(snippet["body"], ["\\gls{foo}$0"])
-            self.assertTrue(
-                snippet["description"].startswith(GLOSSARY_DESCRIPTION_PREFIX)
-            )
-
-            on_disk = json.loads((root / ".zed/snippets/latex.json").read_text())
-            self.assertEqual(on_disk, merged)
-
-    def test_sync_preserves_manual_snippets(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            snippets_dir = root / ".zed/snippets"
-            snippets_dir.mkdir(parents=True)
-            snippets_path = snippets_dir / "latex.json"
-            snippets_path.write_text(
-                json.dumps(
-                    {
-                        "Manual snippet": {
-                            "prefix": "manual",
-                            "body": ["keep me$0"],
-                            "description": "user-authored",
-                        },
-                        "gls · old": {
-                            "prefix": "gls-old",
-                            "body": ["\\gls{old}$0"],
-                            "description": "(glossary) OLD — stale",
-                        },
-                    }
-                ),
-                encoding="utf-8",
-            )
-            (root / "src").mkdir()
-            (root / "src/acronyms.tex").write_text(
-                r"\newacronym{new}{NEW}{fresh}",
-                encoding="utf-8",
-            )
-            (root / "src/symbols.tex").write_text("", encoding="utf-8")
-
-            merged = sync_snippets(
-                root,
-                {
-                    "acronymsFile": "src/acronyms.tex",
-                    "symbolsFile": "src/symbols.tex",
-                    "snippetsFile": ".zed/snippets/latex.json",
-                },
-            )
-
-            self.assertIn("Manual snippet", merged)
-            self.assertNotIn("gls · old", merged)
-            self.assertIn("gls · new", merged)
+        self.assertEqual([item.label for item in tex_items or []], ["gls · pdms"])
+        self.assertIsNone(other_items)
 
 
-    def test_sync_preserves_generated_snippets_from_other_workspaces(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            base = Path(tmp)
-            root_a = base / "project-a"
-            root_b = base / "project-b"
-            for root in (root_a, root_b):
-                (root / "src").mkdir(parents=True)
-                (root / "src/symbols.tex").write_text("", encoding="utf-8")
-            (root_a / "src/acronyms.tex").write_text(
-                r"\newacronym{a}{A}{project a}",
-                encoding="utf-8",
-            )
-            (root_b / "src/acronyms.tex").write_text(
-                r"\newacronym{b}{B}{project b}",
-                encoding="utf-8",
-            )
-            shared = base / "latex.json"
-            config = {
-                "acronymsFile": "src/acronyms.tex",
-                "symbolsFile": "src/symbols.tex",
-                "snippetsFile": str(shared),
-            }
-
-            sync_snippets(root_a, config)
-            merged = sync_snippets(root_b, config)
-            self.assertIn("gls · a", merged)
-            self.assertIn("gls · b", merged)
-
-            (root_a / "src/acronyms.tex").write_text("", encoding="utf-8")
-            merged = sync_snippets(root_a, config)
-            self.assertNotIn("gls · a", merged)
-            self.assertIn("gls · b", merged)
 
 class ServerHandlerTests(unittest.TestCase):
     def test_initialized_accepts_none_notification_param(self) -> None:
@@ -276,7 +169,7 @@ class ServerHandlerTests(unittest.TestCase):
         handler = server.protocol.fm.features[INITIALIZED]
         handler(None)
 
-    def test_workspace_configuration_syncs_with_configured_paths(self) -> None:
+    def test_workspace_configuration_reloads_configured_entries(self) -> None:
         from latex_glossary_lsp.server import (
             GlossarySnippetLanguageServer,
             _request_workspace_configuration,
@@ -301,7 +194,6 @@ class ServerHandlerTests(unittest.TestCase):
                     {
                         "acronymsFile": "report/acronyms.tex",
                         "symbolsFile": "report/symbols.tex",
-                        "snippetsFile": str(root / ".zed/snippets/latex.json"),
                     }
                 )
 
@@ -313,8 +205,7 @@ class ServerHandlerTests(unittest.TestCase):
             ):
                 _request_workspace_configuration(ls)
 
-            snippets = json.loads((root / ".zed/snippets/latex.json").read_text())
-            self.assertIn("gls · foo", snippets)
+            self.assertEqual([entry.key for entry in ls.glossary_entries], ["foo"])
 
     def test_acronyms_uri_matches_configured_and_basename_paths(self) -> None:
         from latex_glossary_lsp.server import (
@@ -499,6 +390,70 @@ class HoverContentTests(unittest.TestCase):
         self.assertEqual(
             _hover_markdown_for_entry(entry),
             "**pdms**\n\n`symbol` — `pdms`",
+        )
+
+
+    def test_math_symbol_hover_returns_latex_and_reference_range(self) -> None:
+        from types import SimpleNamespace
+        from lsprotocol.types import Position
+
+        from latex_glossary_lsp.server import (
+            _math_symbol_hover_data,
+            math_symbol_hover,
+        )
+
+        ls = SimpleNamespace(
+            config=SimpleNamespace(
+                acronyms_file="src/acronyms.tex",
+                symbols_file="src/symbols.tex",
+            ),
+            glossary_entries=[
+                GlossaryEntry(
+                    key="carrier",
+                    short="C",
+                    description="carrier",
+                    entry_type="symbol",
+                    math_latex=r"\mathscr{C}",
+                )
+            ],
+            workspace=SimpleNamespace(
+                get_text_document=lambda _: SimpleNamespace(
+                    source=r"\gls{carrier}"
+                )
+            ),
+            workspace_root=None,
+        )
+        self.assertEqual(
+            _math_symbol_hover_data(
+                ls,
+                "file:///project/chapter.tex",
+                Position(line=0, character=6),
+            ),
+            {
+                "description": "carrier",
+                "key": "carrier",
+                "latex": r"\mathscr{C}",
+                "range": {
+                    "end": {"character": 13, "line": 0},
+                    "start": {"character": 0, "line": 0},
+                },
+            },
+        )
+        self.assertEqual(
+            math_symbol_hover(
+                ls,
+                SimpleNamespace(
+                    text_document=SimpleNamespace(
+                        uri="file:///project/chapter.tex"
+                    ),
+                    position=SimpleNamespace(line=0, character=6),
+                ),
+            ),
+            _math_symbol_hover_data(
+                ls,
+                "file:///project/chapter.tex",
+                Position(line=0, character=6),
+            ),
         )
 
     def test_entry_for_key_finds_matching_entry(self) -> None:

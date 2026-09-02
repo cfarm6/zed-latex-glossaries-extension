@@ -16,7 +16,7 @@ class GlossaryEntry:
     range: Range | None = None
     plural: str = ""
     longplural: str = ""
-
+    math_latex: str = ""
 
 def offset_to_position(source: str, offset: int) -> Position:
     line = 0
@@ -154,6 +154,21 @@ def _parse_braced_argument(text: str, start: int) -> tuple[str, int]:
     return content, close_index + 1
 
 
+
+def _ensuremath_argument(text: str) -> str:
+    value = text.strip()
+    prefix = r"\ensuremath"
+    if not value.startswith(prefix):
+        return ""
+
+    try:
+        argument, cursor = _parse_braced_argument(value, len(prefix))
+    except ValueError:
+        return ""
+
+    return argument if not value[cursor:].strip() else ""
+
+
 def _extract_glossary_field(body: str, field: str) -> str | None:
     """Extract ``field=value`` from a ``\\newglossaryentry`` body."""
     pattern = re.compile(
@@ -262,6 +277,7 @@ def parse_symbols(content: str) -> list[GlossaryEntry]:
                 short=strip_latex_markup(name),
                 description=strip_latex_markup(description),
                 entry_type="symbol",
+                math_latex=_ensuremath_argument(name),
                 range=Range(
                     start=offset_to_position(content, start),
                     end=offset_to_position(content, cursor),

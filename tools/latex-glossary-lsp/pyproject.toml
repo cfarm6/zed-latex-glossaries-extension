@@ -1,7 +1,7 @@
 [project]
 name = "latex-glossary-lsp"
 version = "0.1.0"
-description = "LSP server that syncs Zed glossary snippets from LaTeX acronym and symbol files"
+description = "LSP server for LaTeX glossary completions, diagnostics, and formatting"
 requires-python = ">=3.12"
 dependencies = [
     "pygls>=1.3",

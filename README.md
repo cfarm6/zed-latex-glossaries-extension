@@ -1,80 +1,63 @@
 # LaTeX Glossary Snippets
 
-A Zed editor extension paired with a Python language server that
-turns LaTeX [`glossaries`](https://ctan.org/pkg/glossaries) package
-entries into Zed snippets and keeps the source files sorted on
-save.
+Language-server support for LaTeX [`glossaries`](https://ctan.org/pkg/glossaries) projects in Zed and VSCode.
 
-- **Snippets** — `\newacronym{key}{...}{...}` in
-  `src/acronyms.tex` and `\newglossaryentry{key}{type=symbols,...}`
-  in `src/symbols.tex` become `gls · ...` snippets in
-  `~/.config/zed/snippets/latex.json`. Acronyms with both `plural={...}`
-  and `longplural={...}` options also get `glspl · ...` snippets.
-- **Hover** — `\gls{key}` (and `\Gls`, `\glspl`, `\acrfull`, …)
-  shows the short form and long description.
-- **Go to definition** — Ctrl/Cmd-click jumps to the
-  `\newacronym` / `\newglossaryentry`; missing keys offer a stub
-  via code action.
-- **Sort on save** — `acronyms.tex` sorts by short form,
-  `symbols.tex` by tag (skipped while stub placeholders are
-  unfilled).
-- **Diagnostics** — undefined `\gls{key}` references are `Error`s.
+- **Completions** — `\newacronym` and `\newglossaryentry` entries become `\gls{key}` LSP snippet completions. Acronyms with both `plural={...}` and `longplural={...}` also provide `\glspl{key}`.
+- **Hover** — `\gls{key}` (and `\Gls`, `\glspl`, `\acrfull`, …) shows the short form and long description.
+- **Go to definition** — Ctrl/Cmd-click jumps to the entry; missing keys offer a stub via code action.
+- **Sort on save** — `acronyms.tex` sorts by short form and `symbols.tex` by tag; sorting pauses while a stub is unfilled.
+- **Diagnostics** — undefined glossary references and spelled-out glossary terms are errors.
 
-The repo has two parts:
+## Components
 
-- [`zed-extension/`](zed-extension/) — Rust extension that bridges
-  Zed and the language server (compiled to WASM).
-- [`tools/latex-glossary-lsp/`](tools/latex-glossary-lsp/) —
-  Python LSP server that parses glossary files, generates
-  snippets, and answers hover / definition / code-action requests.
+- [`tools/latex-glossary-lsp/`](tools/latex-glossary-lsp/) — shared Python language server.
+- [`zed-extension/`](zed-extension/) — Zed WASM bridge.
+- [`vscode-extension/`](vscode-extension/) — VSCode language client and local VSIX package.
 
 ## Install
 
-The extension shells out to a `latex-glossary-lsp` binary on
-`PATH`, so install the server first.
-
-### 1. Install the language server
-
-Requires Python ≥ 3.12 and [uv](https://docs.astral.sh/uv/).
+Install the shared server once. It must be on `PATH` when the editor starts.
 
 ```bash
 uv tool install 'git+https://github.com/cfarm6/zed-latex-glossaries-extension.git#subdirectory=tools/latex-glossary-lsp'
 ```
 
-Launch Zed from a shell where `latex-glossary-lsp` resolves
-(usually `~/.local/bin/` after `uv tool install`).
-
-For an editable install while developing the server locally:
+For local development:
 
 ```bash
-git clone https://github.com/cfarm6/zed-latex-glossaries-extension.git
-cd zed-latex-glossaries-extension
-python -m pip install -e tools/latex-glossary-lsp
+uv tool install --editable tools/latex-glossary-lsp
 ```
 
-### 2. Build and install the Zed extension
+### Zed
 
-Requires Rust and the `wasm32-wasip1` target
-(`rustup target add wasm32-wasip1`).
+Build the extension (requires Rust and `wasm32-wasip1`):
 
 ```bash
 cd zed-extension
+rustup target add wasm32-wasip1
 cargo build --target wasm32-wasip1 --release
 ```
 
-In Zed: **Extensions → Install Dev Extension** → pick
-`zed-extension/`. Reload the extension (toggle off/on or restart
-Zed) after each rebuild.
+In Zed, select **Extensions → Install Dev Extension**, choose `zed-extension/`, then reload the extension. Open a LaTeX project and trigger the `gls` completions with Ctrl/Cmd-Space.
 
-To verify: open a LaTeX project with `src/acronyms.tex`, save a
-`.tex` file, and confirm `~/.config/zed/snippets/latex.json`
-contains `gls · ...` snippets.
+### VSCode
+
+Build a local VSIX (requires Node.js):
+
+```bash
+cd vscode-extension
+npm install
+npm run package
+code --install-extension latex-glossary-lsp-0.1.0.vsix
+```
+
+Reload VSCode, open a `.tex` file, and trigger the `gls` completions with Ctrl/Cmd-Space. The VSIX can also be installed through **Extensions: Install from VSIX…**.
 
 ## Configure
 
-Create `.zed/settings.json` in your LaTeX project if the defaults
-(`src/acronyms.tex`, `src/symbols.tex`,
-`~/.config/zed/snippets/latex.json`) don't match your layout:
+Both clients default to `src/acronyms.tex` and `src/symbols.tex`.
+
+Zed reads its LSP settings from `.zed/settings.json`:
 
 ```json
 {
@@ -82,22 +65,24 @@ Create `.zed/settings.json` in your LaTeX project if the defaults
     "latex-glossary-lsp": {
       "settings": {
         "acronymsFile": "src/acronyms.tex",
-        "symbolsFile": "src/symbols.tex",
-        "snippetsFile": "~/.config/zed/snippets/latex.json"
+        "symbolsFile": "src/symbols.tex"
       }
     }
   }
 }
 ```
 
-The keys map directly to the language server's config block. The
-server only touches snippets whose description starts with
-`(glossary)`, so manual entries in the snippets file are
-preserved.
+VSCode reads `.vscode/settings.json`:
+
+```json
+{
+  "latex-glossary-lsp.acronymsFile": "src/acronyms.tex",
+  "latex-glossary-lsp.symbolsFile": "src/symbols.tex"
+}
+```
 
 ## Develop
 
-- LSP server tests:
-  [`tools/latex-glossary-lsp/README.md`](tools/latex-glossary-lsp/README.md#run-the-tests).
-- Rebuilding the extension: see
-  [`zed-extension/README.md`](zed-extension/README.md).
+- LSP server tests: [`tools/latex-glossary-lsp/README.md`](tools/latex-glossary-lsp/README.md#run-the-tests).
+- Rebuild the Zed extension: [`zed-extension/README.md`](zed-extension/README.md).
+- Build the VSCode extension: `cd vscode-extension && npm run package`.
